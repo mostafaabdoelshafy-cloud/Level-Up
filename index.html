@@ -97,9 +97,35 @@ h1 {
   margin-bottom: 12px;
 }
 
+.price-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 15px;
+  flex-wrap: wrap;
+}
+
 .price {
   color: #ff7777;
-  margin-bottom: 15px;
+  margin-bottom: 0;
+  font-weight: bold;
+}
+
+.edit-price-btn {
+  background: #2b2b2b;
+  border: 1px solid #ff7777;
+  color: #ffdddd;
+  padding: 6px 12px;
+  border-radius: 7px;
+  font-size: 13px;
+  cursor: pointer;
+  width: auto;
+  flex: none;
+}
+
+.edit-price-btn:hover {
+  background: #3d1d1d;
 }
 
 .start-label {
@@ -344,7 +370,8 @@ const roomData = [
   { name: "🎱 Billiards", price: 80 }
 ];
 
-// استرجاع البيانات المحفوظة محلياً إن وجدت لتفادي التصفير عند بداية التحميل
+const defaultPrices = roomData.map(r => r.price);
+
 let localBackup = null;
 try {
   localBackup = JSON.parse(localStorage.getItem("levelUpBackup"));
@@ -354,8 +381,18 @@ let data = localBackup || {
   totals: [0, 0, 0, 0, 0, 0],
   histories: [[], [], [], [], [], []],
   active: [null, null, null, null, null, null],
-  shiftsHistory: []
+  shiftsHistory: [],
+  prices: [...defaultPrices]
 };
+
+if (!Array.isArray(data.prices) || data.prices.length !== roomData.length) {
+  data.prices = [...defaultPrices];
+}
+
+function getRoomPrice(index) {
+  const p = Number(data.prices && data.prices[index]);
+  return Number.isFinite(p) && p > 0 ? p : roomData[index].price;
+}
 
 const roomsContainer = document.getElementById("rooms");
 
@@ -386,7 +423,10 @@ roomData.forEach((room, index) => {
   card.className = "room";
   card.innerHTML = `
     <h2>${room.name}</h2>
-    <div class="price">${room.price} جنيه / ساعة</div>
+    <div class="price-row">
+      <div class="price" id="price${index}">${getRoomPrice(index)} جنيه / ساعة</div>
+      <button type="button" class="edit-price-btn" onclick="editRoomPrice(${index})">✏️ تعديل السعر</button>
+    </div>
     <label class="start-label" for="startTime${index}">⏰ حدد وقت بداية التايم (اختياري):</label>
     <input type="time" class="start-time" id="startTime${index}" step="1">
     <div class="status" id="status${index}">الجلسة متوقفة</div>
@@ -404,7 +444,22 @@ roomData.forEach((room, index) => {
   roomsContainer.appendChild(card);
 });
 
-// حفظ البيانات في Firebase وكذلك في التخزين المحلي لضمان عدم الضياع
+function editRoomPrice(index) {
+  const currentPrice = getRoomPrice(index);
+  const input = prompt(`أدخل السعر الجديد للساعة لـ ${roomData[index].name} (بالجنيه):`, currentPrice);
+  if (input === null) return;
+
+  const newPrice = parseFloat(input);
+  if (!Number.isFinite(newPrice) || newPrice <= 0) {
+    alert("من فضلك أدخل سعراً صحيحاً أكبر من صفر.");
+    return;
+  }
+
+  data.prices[index] = newPrice;
+  saveData();
+  renderAll();
+}
+
 function saveData() {
   try {
     localStorage.setItem("levelUpBackup", JSON.stringify(data));
@@ -415,7 +470,6 @@ function saveData() {
   });
 }
 
-// الاستماع للبيانات وحمايتها من التصفير
 dbRef.on("value", (snapshot) => {
   const val = snapshot.val();
   if (val) {
@@ -423,8 +477,10 @@ dbRef.on("value", (snapshot) => {
     if (val.histories) data.histories = val.histories.map(h => h || []);
     if (val.active) data.active = val.active;
     if (val.shiftsHistory) data.shiftsHistory = val.shiftsHistory;
-    
-    // حفظ نسخة محلية احتياطية
+    if (Array.isArray(val.prices) && val.prices.length === roomData.length) {
+      data.prices = val.prices;
+    }
+
     try {
       localStorage.setItem("levelUpBackup", JSON.stringify(data));
     } catch(e) {}
@@ -484,11 +540,12 @@ function stopTimer(room) {
 
   const end = Date.now();
   const duration = Math.max(0, end - session.start);
-  let rawTotal = (duration / 3600000) * roomData[room].price;
+  const rate = getRoomPrice(room);
+  let rawTotal = (duration / 3600000) * rate;
 
   let discountInput = prompt(`المبلغ الإجمالي بدون خصم هو: ${money(rawTotal)} جنيه.\nأدخل قيمة الخصم (بالجنيه) إن وجدت، أو اتركها 0:`, "0");
   let discount = parseFloat(discountInput) || 0;
-  
+
   if (discount < 0) discount = 0;
   let finalTotal = Math.max(0, rawTotal - discount);
 
@@ -497,6 +554,7 @@ function stopTimer(room) {
     start: session.start,
     end: end,
     duration: duration,
+    rate: rate,
     rawAmount: rawTotal,
     discount: discount,
     amount: finalTotal
@@ -534,7 +592,6 @@ function deleteRecord(room, recordId) {
 function resetShift() {
   const sum = (data.totals || []).reduce((a, b) => a + b, 0);
   if (confirm(`إجمالي الأرباح الحالية للوردية هو ${money(sum)} جنيه.\nهل أنت متأكد من إغلاق الوردية، حفظ التقرير، وتصفير العدادات؟`)) {
-    
     const shiftReport = {
       date: Date.now(),
       totalAmount: sum
@@ -554,6 +611,11 @@ function resetShift() {
 
 function renderRoom(room) {
   const active = data.active && data.active[room];
+
+  const priceEl = document.getElementById("price" + room);
+  if (priceEl) {
+    priceEl.textContent = `${getRoomPrice(room)} جنيه / ساعة`;
+  }
 
   const startBtn = document.getElementById("start" + room);
   const stopBtn = document.getElementById("stop" + room);
@@ -578,7 +640,7 @@ function renderRoom(room) {
   if (liveAmountEl) {
     if (active) {
       let currentDuration = elapsed(room);
-      let currentAmount = (currentDuration / 3600000) * roomData[room].price;
+      let currentAmount = (currentDuration / 3600000) * getRoomPrice(room);
       liveAmountEl.textContent = `المبلغ الحالي: ${money(currentAmount)} جنيه`;
     } else {
       liveAmountEl.textContent = "المبلغ الحالي: 0.00 جنيه";
@@ -670,13 +732,13 @@ function updateTimers() {
     if (data.active && data.active[index]) {
       const timerEl = document.getElementById("timer" + index);
       const liveAmountEl = document.getElementById("liveAmount" + index);
-      
+
       if (timerEl) {
         timerEl.textContent = formatDuration(elapsed(index));
       }
       if (liveAmountEl) {
         let currentDuration = elapsed(index);
-        let currentAmount = (currentDuration / 3600000) * roomData[index].price;
+        let currentAmount = (currentDuration / 3600000) * getRoomPrice(index);
         liveAmountEl.textContent = `المبلغ الحالي: ${money(currentAmount)} جنيه`;
       }
     }
